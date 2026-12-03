@@ -539,7 +539,7 @@ exports.generateMRP = async (req, res) => {
             ]);
 
             // Aggregate child part counts into parent schedule by process
-            await aggregateChildCounts(conn, mrpMstId);
+            // await aggregateChildCounts(conn, mrpMstId);
 
             await conn.commit();
             return res.status(200).json({ success: true, message: "MRP generation successful" });
