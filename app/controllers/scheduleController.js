@@ -869,82 +869,22 @@ exports.machinePlanning = async (req, res) => {
 
 // Aggregate child part counts into parent sf_schedule entries by process and sync missing processes
 exports.aggregateChildCounts = async (conn, mrpMstId) => {
-    // 1. Fetch all child process counts from childpart_planning with Job Card info
-    const [childRows] = await conn.execute(
-        `SELECT cp.jcId, cp.itemId AS childItemId, cp.itemCode AS childItemCode, cp.processId, cp.machineId, cp.machineName, cp.processName, COALESCE(cp.cycleTime, 0) AS cycleTime, COALESCE(cp.plannedTime, 0) AS plannedTime,
-            COALESCE(SUM(cp.\`count\`), 0) AS childCountSum, COALESCE(SUM(cp.totCount), 0) AS childTotCountSum,
-            jc.jcNo, jc.itemId, jc.itemCode, jc.Qty
-         FROM childpart_planning cp
-         JOIN job_card jc ON cp.jcId = jc.id
-         LEFT JOIN mst_pm vendorPm ON vendorPm.id = cp.processId
-         WHERE cp.mrpMstId = ? AND COALESCE(vendorPm.vendorProcess, 0) = 0 -- vendor steps aren't shop floor work
-         GROUP BY cp.jcId, cp.processId, cp.itemId, cp.itemCode`,
-        [mrpMstId]
-    );
+    try {
+        await conn.execute(`
+            UPDATE sf_schedule s
+            INNER JOIN (
+                SELECT jcId, processId, SUM(\`count\`) AS childCountSum, SUM(totCount) AS childTotCountSum
+                FROM childpart_planning
+                WHERE mrpMstId = ?
+                GROUP BY jcId, processId
+            ) cp ON cp.jcId = s.jcId AND cp.processId = s.processId
+            SET s.\`count\` = s.\`count\` + cp.childCountSum, s.totCount = s.totCount + cp.childTotCountSum
+            WHERE s.mrpMstId = ?`,
+            [mrpMstId, mrpMstId]
+        );
 
-    if (childRows.length === 0) return true;
-
-    // 2. Fetch all parent processes from sf_schedule
-    const [parentRows] = await conn.execute(
-        `SELECT * FROM sf_schedule WHERE mrpMstId = ? ORDER BY id ASC`,
-        [mrpMstId]
-    );
-
-    // Group parent rows by jcId using Map to preserve numeric types
-    const parentByJc = new Map();
-    parentRows.forEach(row => {
-        row.childItemId = row.childItemId || null;
-        row.childItemCode = row.childItemCode || null;
-        if (!parentByJc.has(row.jcId)) parentByJc.set(row.jcId, []);
-        parentByJc.get(row.jcId).push(row);
-    });
-
-    // Group formatted child rows by jcId using Map
-    const childByJc = new Map();
-    childRows.forEach(cRow => {
-        if (!childByJc.has(cRow.jcId)) childByJc.set(cRow.jcId, []);
-        childByJc.get(cRow.jcId).push({
-            mrpMstId: Number(mrpMstId),
-            jcId: cRow.jcId,
-            jcNo: cRow.jcNo,
-            itemId: cRow.itemId,
-            itemCode: cRow.itemCode,
-            childItemId: cRow.childItemId,
-            childItemCode: cRow.childItemCode,
-            machineId: cRow.machineId,
-            processId: cRow.processId,
-            machine: cRow.machineName,
-            process: cRow.processName,
-            Qty: cRow.Qty,
-            cycleTime: Number(cRow.cycleTime),
-            plannedTime: Number(cRow.plannedTime),
-            count: cRow.childCountSum,
-            totCount: cRow.childTotCountSum
-        });
-    });
-
-    const finalScheduleList = [];
-    const jcIds = new Set([...parentByJc.keys(), ...childByJc.keys()]);
-
-    // Add child processes first, then parent processes for each jcId
-    for (const jcId of jcIds) {
-        if (childByJc.has(jcId)) finalScheduleList.push(...childByJc.get(jcId));
-        if (parentByJc.has(jcId)) finalScheduleList.push(...parentByJc.get(jcId));
+        return true;
+    } catch (err) {
+        throw err;
     }
-
-    if (finalScheduleList.length > 0) {
-        // Delete old records for this mrpMstId
-        await conn.execute(`DELETE FROM sf_schedule WHERE mrpMstId = ?`, [mrpMstId]);
-
-        // Re-insert the synchronized and ordered list
-        const insertQuery = `INSERT INTO sf_schedule (mrpMstId, jcId, jcNo, itemId, itemCode, childItemId, childItemCode, machineId, processId, machine, process, Qty, cycleTime, plannedTime, count, totCount) VALUES ?`;
-        const values = finalScheduleList.map(obj => [
-            obj.mrpMstId, obj.jcId, obj.jcNo, obj.itemId, obj.itemCode, obj.childItemId || null, obj.childItemCode || null, obj.machineId, obj.processId,
-            obj.machine, obj.process, obj.Qty, obj.cycleTime, obj.plannedTime, obj.count, obj.totCount
-        ]);
-
-        await conn.query(insertQuery, [values]);
-    }
-
-    return true;
 };
