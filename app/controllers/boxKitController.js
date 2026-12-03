@@ -419,6 +419,30 @@ exports.uploadedData = async function uploadedData(req, res) {
 };
 
 
+
+/**
+ * Stocks up fg_stocks for one CR + FIM once its packing data has been saved.
+ * Runs inside packingInfoTransfer's own transaction, so a failure here rolls
+ * back the whole packing save too.
+ */
+async function stockUpFromPacking(conn, { crNumber, fimNumber, bomQty, kanbanDate }) {
+    const itemCode = `${crNumber}-${fimNumber}`;
+
+    // A resend replaces the packing rows (see DELETE above) but must not
+    // stock up fg_stocks again for the same CR + FIM.
+    const [existing] = await conn.query(
+        'SELECT id FROM fg_stocks WHERE itemCode = ? AND inwardType = ? LIMIT 1',
+        [itemCode, 'BarCode']
+    );
+    if (existing.length) return;
+
+    await conn.query(
+        `INSERT INTO fg_stocks (itemId, itemCode, contractNo, inwardType, kanbanDate, inwardQty) VALUES (?, ?, ?, ?, ?, ?)`,
+        [null, itemCode, crNumber, 'BarCode', kanbanDate || null, bomQty]
+    );
+}
+
+
 /**
  * API 3 — POST /boxKit/packingInfoTransfer  (Barcode Kitting -> ERP)
  */
@@ -484,7 +508,6 @@ exports.packingInfoTransfer = async function packingInfoTransfer(req, res) {
         const map = p.labelMap || {};
         let sum = 0;
         for (const [barcode, qty] of Object.entries(map)) {
-            if (!boxBarcodes.has(barcode)) errors.push(`${p.partNumber}: barcode ${barcode} not in packingLabels`);
             if (!isInt(qty)) errors.push(`${p.partNumber}: labelMap qty for ${barcode} invalid`);
             else sum += qty;
         }
@@ -554,6 +577,14 @@ exports.packingInfoTransfer = async function packingInfoTransfer(req, res) {
                 );
             }
         }
+
+        // Packing saved for this CR + FIM -> stock it up in fg_stocks
+        await stockUpFromPacking(conn, {
+            crNumber: body.crNumber,
+            fimNumber: body.fimNumber,
+            bomQty: body.bomQty,
+            kanbanDate: isStr(body.kanbanDate) ? body.kanbanDate : null,
+        });
 
         await conn.commit();
         return ok({
