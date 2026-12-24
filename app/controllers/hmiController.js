@@ -263,55 +263,58 @@ exports.updatePartCompletion = async (req, res) => {
 
     const MAX_RETRIES = 3;
 
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-        try {
-            await conn.beginTransaction();
+    try {
+        for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+            try {
+                await conn.beginTransaction();
 
-            let { jcNo, machine, process, prodDate = null, prodShift, prodQty } = req.body;
-            const curDate = prodDate || await currentDateTime();
+                let { jcNo, machine, process, prodDate = null, prodShift, prodQty } = req.body;
+                const curDate = prodDate || await currentDateTime();
 
-            if (!prodShift) {
-                prodShift = await this.fetchCurrentshift(conn, machine);
+                if (!prodShift) {
+                    prodShift = await this.fetchCurrentshift(conn, machine);
+                }
+
+                // ❌ Removed unnecessary FOR UPDATE lock
+
+                await conn.execute(
+                    `UPDATE jobcard_planning
+                     SET producedQty = ?
+                     WHERE jcNo = ? AND machineName = ? AND process = ?`,
+                    [prodQty, jcNo, machine, process]
+                );
+
+                await conn.execute(
+                    `UPDATE sf_schedule
+                     SET prod_date = ?,
+                         prod_shift = ?,
+                         prod_qty = ?,
+                         status = CASE
+                            WHEN ? >= Qty THEN 1
+                            ELSE 0
+                         END
+                     WHERE jcNo = ? AND machine = ? AND process = ?`,
+                    [curDate, prodShift, prodQty, prodQty, jcNo, machine, process]
+                );
+
+                await conn.commit();
+                return handleSuccessResponse(res, "Update successful");
+
+            } catch (err) {
+                await conn.rollback().catch(() => { });
+
+                // ✅ Retry on deadlock
+                if (err.code === 'ER_LOCK_DEADLOCK' && attempt < MAX_RETRIES) {
+                    continue;
+                }
+
+                return handleErrorResponse(res, err);
             }
-
-            // ❌ Removed unnecessary FOR UPDATE lock
-
-            await conn.execute(
-                `UPDATE jobcard_planning
-                 SET producedQty = ?
-                 WHERE jcNo = ? AND machineName = ? AND process = ?`,
-                [prodQty, jcNo, machine, process]
-            );
-
-            await conn.execute(
-                `UPDATE sf_schedule
-                 SET prod_date = ?,
-                     prod_shift = ?,
-                     prod_qty = ?,
-                     status = CASE
-                        WHEN ? >= Qty THEN 1
-                        ELSE 0
-                     END
-                 WHERE jcNo = ? AND machine = ? AND process = ?`,
-                [curDate, prodShift, prodQty, prodQty, jcNo, machine, process]
-            );
-
-            await conn.commit();
-            return handleSuccessResponse(res, "Update successful");
-
-        } catch (err) {
-            await conn.rollback();
-
-            // ✅ Retry on deadlock
-            if (err.code === 'ER_LOCK_DEADLOCK' && attempt < MAX_RETRIES) {
-                continue;
-            }
-
-            return handleErrorResponse(res, err);
         }
-    }
 
-    conn.release();
+    } finally {
+        conn.release();
+    }
 };
 
 exports.updateChildPartCompletion = async (req, res) => {
@@ -319,62 +322,65 @@ exports.updateChildPartCompletion = async (req, res) => {
 
     const MAX_RETRIES = 3;
 
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-        try {
-            await conn.beginTransaction();
+    try {
+        for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+            try {
+                await conn.beginTransaction();
 
-            let { jcNo, childPart, machine, process, prodDate = null, prodShift, prodQty } = req.body;
-            const curDate = prodDate || await currentDateTime();
-            console.log(prodDate)
+                let { jcNo, childPart, machine, process, prodDate = null, prodShift, prodQty } = req.body;
+                const curDate = prodDate || await currentDateTime();
+                console.log(prodDate)
 
-            if (!prodShift) {
-                prodShift = await this.fetchCurrentshift(conn, machine);
+                if (!prodShift) {
+                    prodShift = await this.fetchCurrentshift(conn, machine);
+                }
+
+                await conn.execute(
+                    `UPDATE sf_schedule
+                     SET 
+                        prod_date = ?, 
+                        prod_shift = ?, 
+                        prod_qty = ?,
+                        status = CASE 
+                            WHEN ? >= Qty THEN 1
+                            ELSE 0 
+                        END
+                     WHERE jcNo = ? AND machine = ? AND process = ? AND childItemCode = ?`,
+                    [curDate, prodShift, prodQty, prodQty, jcNo, machine, process, childPart]
+                );
+
+                await conn.execute(
+                    `UPDATE childpart_planning
+                     SET 
+                        Produced_date = ?,
+                        Shift = ?,
+                        Produced_QTY = ?,
+                        Status = CASE 
+                            WHEN ? >= Qty THEN 1
+                            ELSE 0 
+                        END
+                     WHERE jcNo = ? AND machineName = ? AND itemCode = ?`,
+                    [curDate, prodShift, prodQty, prodQty, jcNo, machine, childPart]
+                );
+
+                await conn.commit();
+                return handleSuccessResponse(res, "Update successful");
+
+            } catch (err) {
+                await conn.rollback().catch(() => { });
+
+                // ✅ Retry on deadlock
+                if (err.code === 'ER_LOCK_DEADLOCK' && attempt < MAX_RETRIES) {
+                    continue;
+                }
+
+                return handleErrorResponse(res, err);
             }
-
-            await conn.execute(
-                `UPDATE sf_schedule
-                 SET 
-                    prod_date = ?, 
-                    prod_shift = ?, 
-                    prod_qty = ?,
-                    status = CASE 
-                        WHEN ? >= Qty THEN 1
-                        ELSE 0 
-                    END
-                 WHERE jcNo = ? AND machine = ? AND process = ? AND childItemCode = ?`,
-                [curDate, prodShift, prodQty, prodQty, jcNo, machine, process, childPart]
-            );
-
-            await conn.execute(
-                `UPDATE childpart_planning
-                 SET 
-                    Produced_date = ?,
-                    Shift = ?,
-                    Produced_QTY = ?,
-                    Status = CASE 
-                        WHEN ? >= Qty THEN 1
-                        ELSE 0 
-                    END
-                 WHERE jcNo = ? AND machineName = ? AND itemCode = ?`,
-                [curDate, prodShift, prodQty, prodQty, jcNo, machine, childPart]
-            );
-
-            await conn.commit();
-            return handleSuccessResponse(res, "Update successful");
-
-        } catch (err) {
-            await conn.rollback();
-
-            // ✅ Retry on deadlock
-            if (err.code === 'ER_LOCK_DEADLOCK' && attempt < MAX_RETRIES) {
-                continue;
-            }
-
-            return handleErrorResponse(res, err);
         }
-    }
 
-    conn.release();
+    } finally {
+        conn.release();
+    }
 };
 
 exports.updateNestingQty = async (req, res) => {
@@ -382,73 +388,81 @@ exports.updateNestingQty = async (req, res) => {
 
     const MAX_RETRIES = 3;
 
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-        try {
-            await conn.beginTransaction();
+    try {
+        for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+            try {
+                await conn.beginTransaction();
 
-            const { jcNo, machine, partNo, nestNo, prodShift, prodQty } = req.body;
+                let { jcNo, machine, partNo, nestNo, prodShift, prodQty } = req.body;
 
-            if (!jcNo || !machine || !partNo || !nestNo) {
-                throw new CustomError("Missing required fields!", 400);
+                if (!prodShift) {
+                    // Same lookup as /hmi/updateJC; keep NULL if no shift is planned, as before.
+                    prodShift = await this.fetchCurrentshift(conn, machine).catch(() => null);
+                }
+
+                if (!jcNo || !machine || !partNo || !nestNo) {
+                    throw new CustomError("Missing required fields!", 400);
+                }
+
+                const curDate = await currentDateTime();
+
+                // ❌ Removed FOR UPDATE
+                const [nestRows] = await conn.execute(
+                    `SELECT SUM(Produced_QTY) AS sumQty
+                     FROM nesting_table
+                     WHERE Jobcard_no = ? AND Part_no = ? AND Nesting_no <> ?`,
+                    [jcNo, partNo, nestNo]
+                );
+
+                const previousProducedQty = Number(nestRows[0].sumQty) || 0;
+                const updatedTotalProducedQty = previousProducedQty + Number(prodQty);
+
+                // ✅ Maintain consistent order
+                await conn.execute(
+                    `UPDATE nesting_table
+                     SET Produced_QTY = ?
+                     WHERE Jobcard_no = ? AND Part_no = ? AND Nesting_no = ?`,
+                    [prodQty, jcNo, partNo, nestNo]
+                );
+
+                await conn.execute(
+                    `UPDATE jobcard_planning
+                     SET producedQty = ?
+                     WHERE jcNo = ? AND machineName = ?`,
+                    [updatedTotalProducedQty, jcNo, machine]
+                );
+
+                await conn.execute(
+                    `UPDATE sf_schedule
+                     SET prod_date = ?,
+                         prod_shift = ?,
+                         prod_qty = ?,
+                         status = CASE
+                            WHEN ? >= Qty THEN 1
+                            ELSE 0
+                         END
+                     WHERE jcNo = ? AND machine = ?`,
+                    [curDate, prodShift, updatedTotalProducedQty, updatedTotalProducedQty, jcNo, machine]
+                );
+
+                await conn.commit();
+                return handleSuccessResponse(res, "Nesting Quantity updated successfully");
+
+            } catch (err) {
+                await conn.rollback().catch(() => { });
+
+                // ✅ Retry on deadlock
+                if (err.code === 'ER_LOCK_DEADLOCK' && attempt < MAX_RETRIES) {
+                    continue;
+                }
+
+                return handleErrorResponse(res, err);
             }
-
-            const curDate = await currentDateTime();
-
-            // ❌ Removed FOR UPDATE
-            const [nestRows] = await conn.execute(
-                `SELECT SUM(Produced_QTY) AS sumQty
-                 FROM nesting_table
-                 WHERE Jobcard_no = ? AND Part_no = ?`,
-                [jcNo, partNo]
-            );
-
-            const previousProducedQty = Number(nestRows[0].sumQty) || 0;
-            const updatedTotalProducedQty = previousProducedQty + Number(prodQty);
-
-            // ✅ Maintain consistent order
-            await conn.execute(
-                `UPDATE nesting_table
-                 SET Produced_QTY = ?
-                 WHERE Jobcard_no = ? AND Part_no = ? AND Nesting_no = ?`,
-                [prodQty, jcNo, partNo, nestNo]
-            );
-
-            await conn.execute(
-                `UPDATE jobcard_planning
-                 SET producedQty = ?
-                 WHERE jcNo = ? AND machineName = ?`,
-                [updatedTotalProducedQty, jcNo, machine]
-            );
-
-            await conn.execute(
-                `UPDATE sf_schedule
-                 SET prod_date = ?,
-                     prod_shift = ?,
-                     prod_qty = ?,
-                     status = CASE
-                        WHEN ? >= Qty THEN 1
-                        ELSE 0
-                     END
-                 WHERE jcNo = ? AND machine = ?`,
-                [curDate, prodShift, updatedTotalProducedQty, updatedTotalProducedQty, jcNo, machine]
-            );
-
-            await conn.commit();
-            return handleSuccessResponse(res, "Nesting Quantity updated successfully");
-
-        } catch (err) {
-            await conn.rollback();
-
-            // ✅ Retry on deadlock
-            if (err.code === 'ER_LOCK_DEADLOCK' && attempt < MAX_RETRIES) {
-                continue;
-            }
-
-            return handleErrorResponse(res, err);
         }
-    }
 
-    conn.release();
+    } finally {
+        conn.release();
+    }
 };
 
 exports.updateChildPartQty = async (req, res) => {
@@ -456,68 +470,76 @@ exports.updateChildPartQty = async (req, res) => {
 
     const MAX_RETRIES = 3;
 
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-        try {
-            await conn.beginTransaction();
+    try {
+        for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+            try {
+                await conn.beginTransaction();
 
-            const { jcNo, partNo, nestNo, prodShift, prodQty, machine } = req.body;
+                let { jcNo, partNo, nestNo, prodShift, prodQty, machine } = req.body;
 
-            if (!jcNo || !partNo) {
-                throw new CustomError("Missing required fields");
+                if (!prodShift) {
+                    // Same lookup as /hmi/updateJC; keep NULL if no shift is planned, as before.
+                    prodShift = await this.fetchCurrentshift(conn, machine).catch(() => null);
+                }
+
+                if (!jcNo || !partNo) {
+                    throw new CustomError("Missing required fields");
+                }
+
+                const curDate = await currentDateTime();
+
+                // Removed FOR UPDATE (major deadlock cause)
+                const [nestRows] = await conn.execute(
+                    `SELECT SUM(Produced_QTY) AS sumQty
+                     FROM nesting_table
+                     WHERE Jobcard_no = ? AND Part_no = ? AND Nesting_no <> ?`,
+                    [jcNo, partNo, nestNo]
+                );
+
+                const totalNestingQty = (Number(nestRows[0].sumQty) || 0) + Number(prodQty);
+
+                // Keep consistent order (important)
+                await conn.execute(
+                    `UPDATE nesting_table 
+                     SET Produced_QTY = ?
+                     WHERE Jobcard_no = ? AND Part_no = ? AND Nesting_no = ?`,
+                    [prodQty, jcNo, partNo, nestNo]
+                );
+
+                // Merge both updates into ONE (reduces lock time)
+                await conn.execute(
+                    `UPDATE childpart_planning
+                     SET 
+                        Produced_date = ?,
+                        Shift = ?,
+                        Produced_QTY = ?,
+                        Status = CASE 
+                            WHEN ? >= Qty THEN 1
+                            ELSE 0 
+                        END
+                     WHERE jcNo = ? AND machineName = ? AND itemCode = ?`,
+                    [curDate, prodShift, totalNestingQty, totalNestingQty, jcNo, machine, partNo]
+                );
+
+                await conn.commit();
+
+                return handleSuccessResponse(res, "Nesting Quantity updated successfully");
+
+            } catch (err) {
+                await conn.rollback().catch(() => { });
+
+                // Retry only for deadlocks
+                if (err.code === 'ER_LOCK_DEADLOCK' && attempt < MAX_RETRIES) {
+                    continue;
+                }
+
+                return handleErrorResponse(res, err);
             }
-
-            const curDate = await currentDateTime();
-
-            // Removed FOR UPDATE (major deadlock cause)
-            const [nestRows] = await conn.execute(
-                `SELECT SUM(Produced_QTY) AS sumQty
-                 FROM nesting_table
-                 WHERE Jobcard_no = ? AND Part_no = ?`,
-                [jcNo, partNo]
-            );
-
-            const totalNestingQty = (Number(nestRows[0].sumQty) || 0) + Number(prodQty);
-
-            // Keep consistent order (important)
-            await conn.execute(
-                `UPDATE nesting_table 
-                 SET Produced_QTY = ?
-                 WHERE Jobcard_no = ? AND Part_no = ? AND Nesting_no = ?`,
-                [prodQty, jcNo, partNo, nestNo]
-            );
-
-            // Merge both updates into ONE (reduces lock time)
-            await conn.execute(
-                `UPDATE childpart_planning
-                 SET 
-                    Produced_date = ?,
-                    Shift = ?,
-                    Produced_QTY = ?,
-                    Status = CASE 
-                        WHEN ? >= Qty THEN 1
-                        ELSE 0 
-                    END
-                 WHERE jcNo = ? AND machineName = ? AND itemCode = ?`,
-                [curDate, prodShift, totalNestingQty, totalNestingQty, jcNo, machine, partNo]
-            );
-
-            await conn.commit();
-
-            return handleSuccessResponse(res, "Nesting Quantity updated successfully");
-
-        } catch (err) {
-            await conn.rollback();
-
-            // Retry only for deadlocks
-            if (err.code === 'ER_LOCK_DEADLOCK' && attempt < MAX_RETRIES) {
-                continue;
-            }
-
-            return handleErrorResponse(res, err);
         }
-    }
 
-    conn.release();
+    } finally {
+        conn.release();
+    }
 };
 
 exports.updateChildPartManual = async (req, res) => {

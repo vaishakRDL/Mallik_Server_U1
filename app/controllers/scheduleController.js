@@ -801,10 +801,11 @@ exports.machinePlanning = async (req, res) => {
         const likeQuery = `%${search}%`;
 
         let countSql = `
-            SELECT COUNT(DISTINCT sfs.mrpMstId, sfs.itemCode, sfs.jcId) AS total
+            SELECT COUNT(*) AS total
             FROM sf_schedule sfs
             INNER JOIN mrp_mst mm ON mm.id = sfs.mrpMstId
             INNER JOIN order_plannings op ON op.id = mm.orderPlnId
+            INNER JOIN items ON items.itemCode = sfs.itemCode
             WHERE op.kanbanDate = ? 
               AND sfs.machine = ?
         `;
@@ -825,11 +826,11 @@ exports.machinePlanning = async (req, res) => {
             SELECT
                 sfs.id, items.materialThickness AS Thickness, mm.mrpNo AS MrpNo, sfs.itemCode AS PartNo, sfs.childItemCode as ChildPart, items.itemName AS Description,
                 sfs.jcNo AS JobcardNo, DATE_FORMAT(op.kanbanDate, '%d-%m-%Y') AS KanbanDate, pf.name AS ProductType, COALESCE(sfs.cycleTime, 0) AS CTime,
-                uom.name AS UOM, COALESCE(sfs.plannedTime, 0) AS WorkPlanned, sfs.Qty AS Qty, COALESCE(jp.producedQty, 0) AS ProdQty, sfs.prod_shift AS ProdShift
+                uom.name AS UOM, COALESCE(sfs.plannedTime, 0) AS WorkPlanned, sfs.Qty AS Qty, COALESCE(jp.producedQty, sfs.prod_qty, 0) AS ProdQty, sfs.prod_shift AS ProdShift
             FROM sf_schedule sfs
             INNER JOIN mrp_mst mm ON mm.id = sfs.mrpMstId
             INNER JOIN order_plannings op ON op.id = mm.orderPlnId
-            LEFT JOIN jobcard_planning jp ON jp.jcId = sfs.jcId AND jp.machinename = sfs.machine
+            LEFT JOIN jobcard_planning jp ON jp.jcId = sfs.jcId AND jp.machinename = sfs.machine AND jp.process = sfs.process
             INNER JOIN items ON items.itemCode = sfs.itemCode
             LEFT JOIN mst_uom uom ON uom.id = items.uom
             LEFT JOIN item_product_family pf ON pf.id = items.productFamily
