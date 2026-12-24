@@ -129,13 +129,17 @@ exports.getSrnByType = async (req, res) => {
             throw new CustomError("Type parameter cannot be empty", 400);
         }
 
+        // Only SRNs of the financial year selected in the app (same range as the SRN list)
+        const { from, to } = getFYRange(req);
+
         const [rows] = await connection.execute(`
-            SELECT id, srnNo 
-            FROM srn_mst 
-            WHERE UPPER(srnNo) LIKE ? 
-            ORDER BY id DESC 
+            SELECT id, srnNo
+            FROM srn_mst
+            WHERE UPPER(srnNo) LIKE ?
+              AND created_at BETWEEN ? AND ?
+            ORDER BY id DESC
             LIMIT 20
-        `, [`%${cleanType}%`]);
+        `, [`%${cleanType}%`, from, to]);
 
         return handleSuccessResponse(res, "SRN List", rows);
     } catch (err) {
@@ -624,15 +628,15 @@ exports.srnReport = async (req, res) => {
                 x.uom,
 
                 x.actualSrnQty AS srnQty,
-                (x.srnQty - x.issuedQty) AS pendingQty,
+                x.pendingQty,
 
                 COALESCE(stk.totStk, 0) AS totStk,
                 x.fim,
                 x.category,
 
                 CASE
-                    WHEN COALESCE(stk.totStk, 0) < (x.srnQty - x.issuedQty)
-                        THEN (x.srnQty - x.issuedQty) - COALESCE(stk.totStk, 0)
+                    WHEN COALESCE(stk.totStk, 0) < x.pendingQty
+                        THEN x.pendingQty - COALESCE(stk.totStk, 0)
                     ELSE 0
                 END AS shortage
 
@@ -649,8 +653,11 @@ exports.srnReport = async (req, res) => {
                     uom.name AS uom,
 
                     s.Qty AS actualSrnQty,
-                    (s.Qty - s.shortCloseQty) AS srnQty,
-                    s.issuedQty,
+                    -- Still to issue: the short-closed quantity counts only while the line is short closed
+                    -- (a reverted line keeps its full quantity) and never goes below 0 (short close records
+                    -- the full SRN qty even after part of it was issued)
+                    GREATEST(s.Qty - s.issuedQty - IF(s.shortClose = 1, s.shortCloseQty, 0), 0) AS pendingQty,
+                    s.shortClose,
 
                     s.fim,
                     i.category,
@@ -674,7 +681,8 @@ exports.srnReport = async (req, res) => {
                     GROUP BY itemId
                 ) st2 ON st1.itemId = st2.itemId AND st1.id = st2.lastId
             ) stk ON stk.itemId = x.itemId
-            WHERE 1 = 1
+            -- Short-closed lines with nothing left to issue are not shown
+            WHERE NOT (x.shortClose = 1 AND x.pendingQty = 0)
         `;
 
         const values = [fromDate, toDate];
@@ -683,7 +691,7 @@ exports.srnReport = async (req, res) => {
         if (view === 'Shortage') {
             srnQuery += `
                 AND x.issueStatus = 0
-                AND COALESCE(stk.totStk, 0) < (x.srnQty - x.issuedQty)
+                AND COALESCE(stk.totStk, 0) < x.pendingQty
             `;
         }
 
